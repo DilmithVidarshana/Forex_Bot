@@ -16,17 +16,24 @@ if "GEMINI_API_KEY" in st.secrets:
 else:
     st.error("Gemini API Key not found in Secrets!")
 
-# 2. Firebase Setup (With PEM Error Fix)
+# --- PRIVATE KEY FIX FUNCTION (මේකෙන් තමයි අවුල හදන්නේ) ---
+def fix_private_key(key_string):
+    # 1. \n අකුරු හරියට replace කිරීම
+    fixed_key = key_string.replace("\\n", "\n")
+    # 2. මුලට සහ අගට හිස් ඉඩ තිබේ නම් ඉවත් කිරීම
+    fixed_key = fixed_key.strip()
+    return fixed_key
+
+# 2. Firebase Setup
 if not firebase_admin._apps:
     try:
         if "firebase" in st.secrets:
-            # Secrets වලින් data dictionary එකක් ලෙස ගන්න
+            # Secrets Dictionary එකක් ලෙස ගන්න
             key_dict = dict(st.secrets["firebase"])
             
-            # --- FIX FOR PEM ERROR ---
-            # Private Key එකේ ඇති ගැටළු සහගත \n අකුරු නිවැරදි කිරීම
+            # Key එක සුද්ද කරලා ආපහු දානවා
             if "private_key" in key_dict:
-                key_dict["private_key"] = key_dict["private_key"].replace("\\n", "\n")
+                key_dict["private_key"] = fix_private_key(key_dict["private_key"])
             
             cred = credentials.Certificate(key_dict)
             firebase_admin.initialize_app(cred)
@@ -34,14 +41,15 @@ if not firebase_admin._apps:
             st.error("Firebase secrets not found!")
             
     except Exception as e:
-        st.error(f"Firebase Login Error: {e}")
+        # Error එක ආවොත් ඒක පැහැදිලිව පෙන්වන්න
+        st.error(f"⚠️ Firebase Connection Error: {e}")
+        st.write("Check your Streamlit Secrets format.")
 
 # Database Client
 try:
     db = firestore.client()
 except Exception as e:
-    st.warning("Database connection failed. Check Firebase config.")
-    db = None # Error handling සඳහා
+    db = None 
 
 # --- HELPER FUNCTIONS ---
 
@@ -50,7 +58,7 @@ def get_current_date():
     return datetime.now(tz).strftime("%Y-%m-%d")
 
 def check_login(email, password):
-    if db is None: return False, "Database Error"
+    if db is None: return False, "Database Connection Failed"
     try:
         user_ref = db.collection("users").document(email)
         user_doc = user_ref.get()
