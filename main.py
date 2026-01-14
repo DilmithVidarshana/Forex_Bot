@@ -10,39 +10,51 @@ import pytz
 # --- CONFIGURATION & SETUP ---
 st.set_page_config(page_title="Elliott Wave AI Forex Bot", layout="wide")
 
-# Firebase සහ Gemini සඳහා Secrets භාවිතා කිරීම (Streamlit Cloud සඳහා)
-# ඔබ මෙය Local run කරනවා නම් .streamlit/secrets.toml ෆයිල් එකක් සාදා එහි යතුරු දමන්න.
+# 1. Gemini API Key Setup
 if "GEMINI_API_KEY" in st.secrets:
     genai.configure(api_key=st.secrets["GEMINI_API_KEY"])
 else:
     st.error("Gemini API Key not found in Secrets!")
 
-# Firebase Initialization using Secrets (JSON file path එක වෙනුවට)
+# 2. Firebase Setup (With PEM Error Fix)
 if not firebase_admin._apps:
     try:
-        # Streamlit secrets වලින් firebase තොරතුරු ලබා ගැනීම
-        key_dict = dict(st.secrets["firebase"])
-        cred = credentials.Certificate(key_dict)
-        firebase_admin.initialize_app(cred)
+        if "firebase" in st.secrets:
+            # Secrets වලින් data dictionary එකක් ලෙස ගන්න
+            key_dict = dict(st.secrets["firebase"])
+            
+            # --- FIX FOR PEM ERROR ---
+            # Private Key එකේ ඇති ගැටළු සහගත \n අකුරු නිවැරදි කිරීම
+            if "private_key" in key_dict:
+                key_dict["private_key"] = key_dict["private_key"].replace("\\n", "\n")
+            
+            cred = credentials.Certificate(key_dict)
+            firebase_admin.initialize_app(cred)
+        else:
+            st.error("Firebase secrets not found!")
+            
     except Exception as e:
         st.error(f"Firebase Login Error: {e}")
 
-db = firestore.client()
+# Database Client
+try:
+    db = firestore.client()
+except Exception as e:
+    st.warning("Database connection failed. Check Firebase config.")
+    db = None # Error handling සඳහා
 
 # --- HELPER FUNCTIONS ---
 
 def get_current_date():
-    # ශ්‍රී ලංකා වේලාව අනුව අද දිනය ලබා ගැනීම
     tz = pytz.timezone('Asia/Colombo')
     return datetime.now(tz).strftime("%Y-%m-%d")
 
 def check_login(email, password):
+    if db is None: return False, "Database Error"
     try:
-        # User collection එකේ email එක document ID එක ලෙස හෝ field එකක් ලෙස තිබිය හැක
-        # මෙතැනදී අපි උපකල්පනය කරමු 'users' collection එකේ document ID එක email එක කියා
         user_ref = db.collection("users").document(email)
         user_doc = user_ref.get()
-
+        
         if user_doc.exists:
             user_data = user_doc.to_dict()
             if user_data.get("password") == password:
@@ -55,34 +67,35 @@ def check_login(email, password):
         return False, str(e)
 
 def check_and_update_usage(email):
+    if db is None: return False, 0
     today = get_current_date()
     user_ref = db.collection("users").document(email)
-    user_doc = user_ref.get()
-
-    if user_doc.exists:
-        data = user_doc.to_dict()
-        last_date = data.get("last_usage_date", "")
-        current_count = data.get("daily_count", 0)
-
-        # දිනය වෙනස් වී ඇත්නම් reset කරන්න
-        if last_date != today:
-            user_ref.update({
-                "last_usage_date": today,
-                "daily_count": 0
-            })
-            return True, 0 # Usage is 0 (allowed)
-
-        # අද දිනය නම් ලිමිට් එක පරීක්ෂා කරන්න (Limit = 5)
-        elif current_count < 5:
-            return True, current_count
-        else:
-            return False, current_count # Limit exceeded
-
+    
+    try:
+        user_doc = user_ref.get()
+        if user_doc.exists:
+            data = user_doc.to_dict()
+            last_date = data.get("last_usage_date", "")
+            current_count = data.get("daily_count", 0)
+            
+            if last_date != today:
+                user_ref.update({
+                    "last_usage_date": today,
+                    "daily_count": 0
+                })
+                return True, 0 
+            
+            elif current_count < 5:
+                return True, current_count
+            else:
+                return False, current_count 
+    except:
+        pass
     return False, 0
 
 def increment_usage(email):
+    if db is None: return
     user_ref = db.collection("users").document(email)
-    # Count එක 1කින් වැඩි කිරීම
     user_ref.update({"daily_count": firestore.Increment(1)})
 
 @st.cache_data
@@ -106,6 +119,7 @@ def get_live_price_data(ticker, timeframe):
     return "Data not found."
 
 def get_theory_data():
+    if db is None: return "No DB", "No DB"
     try:
         theory = db.collection("ElliottTheory").document("PDF_Data").get().to_dict()
         rules = db.collection("ElliottTheory").document("Technical_Rules").get().to_dict()
@@ -115,7 +129,6 @@ def get_theory_data():
 
 # --- MAIN APP LOGIC ---
 
-# Session State for Login Handling
 if "logged_in" not in st.session_state:
     st.session_state.logged_in = False
 if "user_email" not in st.session_state:
@@ -124,35 +137,33 @@ if "user_email" not in st.session_state:
 # --- LOGIN SCREEN ---
 if not st.session_state.logged_in:
     st.title("🔐 Login to Forex AI Bot")
-
+    
     email = st.text_input("Email Address")
     password = st.text_input("Password", type="password")
-
+    
     if st.button("Login"):
         success, msg = check_login(email, password)
         if success:
             st.session_state.logged_in = True
             st.session_state.user_email = email
-            st.rerun() # Refresh page
+            st.rerun()
         else:
             st.error(f"Login Failed: {msg}")
 
 # --- DASHBOARD SCREEN ---
 else:
-    # Sidebar
     st.sidebar.title(f"User: {st.session_state.user_email}")
     if st.sidebar.button("Logout"):
         st.session_state.logged_in = False
         st.session_state.user_email = ""
         st.rerun()
 
-    # Limit Check before showing controls
     is_allowed, current_count = check_and_update_usage(st.session_state.user_email)
     remaining = 5 - current_count
-
+    
     st.sidebar.markdown("---")
     st.sidebar.markdown(f"**Daily Usage:** {current_count}/5")
-
+    
     if not is_allowed:
         st.sidebar.error("Daily Limit Reached!")
     else:
@@ -160,30 +171,25 @@ else:
 
     st.title("🌊 Elliott Wave AI Forex Prediction Bot")
 
-    # Main Tool UI
     pairs_dict = get_forex_pairs()
     selected_pair_name = st.sidebar.selectbox("Select Forex Pair", list(pairs_dict.keys()))
     ticker_symbol = pairs_dict[selected_pair_name]
     timeframe = st.sidebar.selectbox("Select Timeframe", ["15m", "30m", "1h", "2h", "4h", "1d", "1w"])
 
-    # Button Logic (Disable if limit reached)
     generate_btn = st.button(f"Generate {timeframe} Analysis", disabled=not is_allowed)
 
     if not is_allowed:
         st.warning("⚠️ You have reached your daily limit of 5 analyses. Please come back tomorrow.")
-
+    
     if generate_btn and is_allowed:
         with st.spinner(f"Running Analysis on {selected_pair_name}..."):
-            # 1. Increment Usage First
             increment_usage(st.session_state.user_email)
-
-            # 2. Get Data
+            
             theory_hierarchy, technical_logic = get_theory_data()
             price_summary = get_live_price_data(ticker_symbol, timeframe)
-
-            # 3. AI Generation
+            
             model = genai.GenerativeModel('gemini-2.0-flash-exp')
-
+            
             prompt = f"""
             You are a Master Elliott Wave Technical Analyst for the Forex Market.
             Analyze {selected_pair_name} ({ticker_symbol}) on a {timeframe} timeframe.
@@ -206,10 +212,8 @@ else:
                 st.subheader(f"💱 {selected_pair_name} - {timeframe} Signal Report")
                 st.markdown("---")
                 st.markdown(response.text)
-
-                # Update UI count immediately
                 st.rerun()
-
+                
             except Exception as e:
                 st.error(f"Analysis Error: {e}")
 
