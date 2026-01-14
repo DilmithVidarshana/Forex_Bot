@@ -29,11 +29,9 @@ st.markdown("""
 
 # --- 2. SECURE CONNECTION SETUP ---
 
-# Gemini API
 if "GEMINI_API_KEY" in st.secrets:
     genai.configure(api_key=st.secrets["GEMINI_API_KEY"])
 
-# Firebase Connection
 if not firebase_admin._apps:
     try:
         if "firebase_json" in st.secrets:
@@ -48,49 +46,39 @@ try:
 except:
     db = None
 
-# --- 3. HELPER FUNCTIONS (UPDATED FOR YOUR DB STRUCTURE) ---
+# --- 3. HELPER FUNCTIONS ---
 
 def get_sl_time():
     tz = pytz.timezone('Asia/Colombo')
     return datetime.now(tz).strftime("%Y-%m-%d")
 
-# ඔබේ DB එකට ගැලපෙන ලෙස වෙනස් කළ Login Function එක
 def check_login(email, password):
     if not db: return False, "Database not connected", None
     try:
-        # Collection name එක 'user' ලෙසත්, email එක field එකක් ලෙසත් සෙවීම
         docs = db.collection("user").where("email", "==", email).stream()
-        
         for doc in docs:
             data = doc.to_dict()
             if data.get("password") == password:
-                return True, data, doc.id # Doc ID එකත් return කරනවා update කරන්න ඕන නිසා
+                return True, data, doc.id
             else:
                 return False, "Invalid Password", None
-                
         return False, "User not found", None
     except Exception as e:
         return False, str(e), None
 
-# Limits check කිරීම (Doc ID එක භාවිතා කර)
 def check_limits(doc_id):
     if not db: return False, 0
     today = get_sl_time()
-    
     try:
         ref = db.collection("user").document(doc_id)
         doc = ref.get()
-        
         if doc.exists:
             data = doc.to_dict()
             last_date = data.get("last_usage_date", "")
             count = data.get("daily_count", 0)
-            
-            # දිනය වෙනස් නම් Reset කිරීම
             if last_date != today:
                 ref.update({"last_usage_date": today, "daily_count": 0})
                 return True, 0
-            # Limit එක පරීක්ෂා කිරීම
             elif count < 5:
                 return True, count
             else:
@@ -99,12 +87,11 @@ def check_limits(doc_id):
         pass
     return False, 0
 
-# Usage එක වැඩි කිරීම
 def update_usage(doc_id):
     if db and doc_id:
         db.collection("user").document(doc_id).update({
             "daily_count": firestore.Increment(1),
-            "last_usage_date": get_sl_time() # දිනයත් update කරනවා මුල් වතාවට
+            "last_usage_date": get_sl_time()
         })
 
 @st.cache_data
@@ -128,10 +115,17 @@ def get_theory():
 
 # --- 4. UI LOGIC ---
 
+# Session State Initialization
 if "logged_in" not in st.session_state:
     st.session_state.logged_in = False
     st.session_state.user_email = ""
-    st.session_state.user_doc_id = "" # Doc ID එක මතක තියාගන්න
+    st.session_state.user_doc_id = ""
+
+# Analysis Result එක Save කරගන්න අලුත් State variable එකක්
+if "analysis_result" not in st.session_state:
+    st.session_state.analysis_result = None
+if "analyzed_pair" not in st.session_state:
+    st.session_state.analyzed_pair = ""
 
 # --- LOGIN SCREEN ---
 if not st.session_state.logged_in:
@@ -144,7 +138,6 @@ if not st.session_state.logged_in:
         password = st.text_input("🔑 Password", type="password")
         
         if st.button("🚀 Access System"):
-            # doc_id එකත් ලබා ගන්නවා
             success, msg, doc_id = check_login(email, password)
             if success:
                 st.session_state.logged_in = True
@@ -160,14 +153,12 @@ else:
         st.header(f"👤 {st.session_state.user_email.split('@')[0]}")
         if st.button("Logout", type="secondary"):
             st.session_state.logged_in = False
+            st.session_state.analysis_result = None # Logout වෙනකොට Data මකන්න
             st.rerun()
         
         st.markdown("---")
-        
-        # Limit Checker using Doc ID
         allowed, count = check_limits(st.session_state.user_doc_id)
         remaining = 5 - count
-        
         st.write(f"**Daily Limit:** {count}/5 Used")
         st.progress(min(count / 5, 1.0))
         
@@ -196,11 +187,11 @@ else:
     if not allowed:
         st.warning("⚠️ Daily limit reached. Come back tomorrow!")
 
+    # බොත්තම එබූ විට ක්‍රියාත්මක වන කොටස
     if analyze_btn and allowed:
         with st.status("🧠 AI is thinking...", expanded=True) as status:
             st.write("Fetching Market Data...")
             price_data = get_forex_data(pairs[pair_name], tf)
-            
             theory, rules = get_theory()
             
             st.write("Generating Prediction...")
@@ -215,14 +206,24 @@ else:
             try:
                 response = model.generate_content(prompt)
                 
-                # Update usage count
+                # 1. Result එක Session State එකේ සේව් කරනවා
+                st.session_state.analysis_result = response.text
+                st.session_state.analyzed_pair = pair_name
+                
+                # 2. Usage එක අප්ඩේට් කරනවා
                 update_usage(st.session_state.user_doc_id)
                 
                 status.update(label="✅ Analysis Complete!", state="complete", expanded=False)
-                st.markdown("---")
-                st.subheader(f"📊 Analysis Result: {pair_name}")
-                st.markdown(response.text)
+                
+                # 3. පිටුව රීෆ්‍රෙෂ් කරනවා (Sidebar එක අප්ඩේට් වෙන්න)
                 st.rerun()
                 
             except Exception as e:
                 st.error(f"AI Error: {e}")
+
+    # --- RESULT DISPLAY SECTION (බොත්තමෙන් එළියේ) ---
+    # පිටුව රීෆ්‍රෙෂ් වුනාට පස්සේ මෙය ක්‍රියාත්මක වී Result එක පෙන්වයි
+    if st.session_state.analysis_result:
+        st.markdown("---")
+        st.subheader(f"📊 Analysis Result: {st.session_state.analyzed_pair}")
+        st.markdown(st.session_state.analysis_result)
